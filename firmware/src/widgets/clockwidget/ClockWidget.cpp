@@ -7,11 +7,33 @@
 ClockWidget::ClockWidget(ScreenManager &manager) : m_manager(manager) {
 }
 
+ClockWidget::~ClockWidget() {
+    if (m_netTaskHandle != nullptr) {
+        vTaskDelete(m_netTaskHandle);
+        m_netTaskHandle = nullptr;
+    }
+    if (m_netMutex != nullptr) {
+        vSemaphoreDelete(m_netMutex);
+        m_netMutex = nullptr;
+    }
+}
+
 void ClockWidget::setup() {
     m_lastDisplay1Digit = "";
     m_lastDisplay2Digit = "";
     m_lastDisplay4Digit = "";
     m_lastDisplay5Digit = "";
+
+    m_netMutex = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(
+        netCheckTask,      // task function
+        "netCheck",        // name (for debugging)
+        8192,              // stack size in bytes
+        this,              // parameter passed to task
+        1,                 // priority (1 = low, above idle)
+        &m_netTaskHandle,  // task handle
+        0                  // pin to core 0; Arduino loop() runs on core 1
+    );
 }
 
 void ClockWidget::draw(bool force) {
@@ -128,6 +150,19 @@ void ClockWidget::displayStatusScreen(uint32_t color, bool force) {
     }
 }
 
+void ClockWidget::netCheckTask(void *param) {
+    ClockWidget *self = static_cast<ClockWidget *>(param);
+    for (;;) {
+        bool result = self->checkInternet();
+        if (xSemaphoreTake(self->m_netMutex, portMAX_DELAY) == pdTRUE) {
+            self->m_netCheckResult = result;
+            self->m_netCheckReady = true;
+            xSemaphoreGive(self->m_netMutex);
+        }
+        vTaskDelay(pdMS_TO_TICKS(CLOCK_NET_CHECK_INTERVAL_MS));
+    }
+}
+
 bool ClockWidget::checkInternet() {
     if (WiFi.status() != WL_CONNECTED) {
         return false;
@@ -201,7 +236,6 @@ void ClockWidget::cancelDebug() {
     m_netStatus = NetStatus::NET_OK;
     m_failStart = 0;
     m_successStart = 0;
-    m_netCheckPrev = 0; // Force immediate re-check
     clearScreen2State();
     draw(true);
 }
@@ -235,41 +269,53 @@ uint32_t ClockWidget::getClockColor() {
 
 
 void ClockWidget::update(bool force) {
-    if (!m_debugSimulation && (millis() - m_netCheckPrev >= CLOCK_NET_CHECK_INTERVAL_MS || m_netCheckPrev == 0)) {
-        m_netCheckPrev = millis();
-        bool internetUp = checkInternet();
-        unsigned long now = millis();
-
-        if (internetUp) {
-            m_failStart = 0;
-            if (m_successStart == 0) m_successStart = now;
-        } else {
-            m_successStart = 0;
-            if (m_failStart == 0) m_failStart = now;
+    if (!m_debugSimulation) {
+        // Non-blocking read of the result produced by the background netCheckTask.
+        // Using a 0-tick timeout so we never stall the display loop.
+        bool hasNewResult = false;
+        bool internetUp = false;
+        if (xSemaphoreTake(m_netMutex, 0) == pdTRUE) {
+            if (m_netCheckReady) {
+                internetUp = m_netCheckResult;
+                m_netCheckReady = false;
+                hasNewResult = true;
+            }
+            xSemaphoreGive(m_netMutex);
         }
 
-        switch (m_netStatus) {
-        case NetStatus::NET_OK:
-            if (m_failStart != 0 && now - m_failStart >= CLOCK_NET_FAIL_INTERVAL) {
-                m_netStatus = NetStatus::NET_DOWN;
-                m_downtimeStart = m_failStart;
+        if (hasNewResult) {
+            unsigned long now = millis();
+            if (internetUp) {
+                m_failStart = 0;
+                if (m_successStart == 0) m_successStart = now;
+            } else {
+                m_successStart = 0;
+                if (m_failStart == 0) m_failStart = now;
             }
-            break;
-        case NetStatus::NET_DOWN:
-            if (m_successStart != 0 && now - m_successStart >= CLOCK_NET_RECOVER_INTERVAL) {
-                m_netStatus = NetStatus::NET_RECOVERED;
-                m_lastDowntimeMs = now - m_downtimeStart;
-                m_recoveryStart = now;
+
+            switch (m_netStatus) {
+            case NetStatus::NET_OK:
+                if (m_failStart != 0 && now - m_failStart >= CLOCK_NET_FAIL_INTERVAL) {
+                    m_netStatus = NetStatus::NET_DOWN;
+                    m_downtimeStart = m_failStart;
+                }
+                break;
+            case NetStatus::NET_DOWN:
+                if (m_successStart != 0 && now - m_successStart >= CLOCK_NET_RECOVER_INTERVAL) {
+                    m_netStatus = NetStatus::NET_RECOVERED;
+                    m_lastDowntimeMs = now - m_downtimeStart;
+                    m_recoveryStart = now;
+                }
+                break;
+            case NetStatus::NET_RECOVERED:
+                if (m_failStart != 0 && now - m_failStart >= CLOCK_NET_FAIL_INTERVAL) {
+                    m_netStatus = NetStatus::NET_DOWN;
+                    m_downtimeStart = m_failStart;
+                } else if (now - m_recoveryStart >= CLOCK_NET_RECOVERY_MS) {
+                    m_netStatus = NetStatus::NET_OK;
+                }
+                break;
             }
-            break;
-        case NetStatus::NET_RECOVERED:
-            if (m_failStart != 0 && now - m_failStart >= CLOCK_NET_FAIL_INTERVAL) {
-                m_netStatus = NetStatus::NET_DOWN;
-                m_downtimeStart = m_failStart;
-            } else if (now - m_recoveryStart >= CLOCK_NET_RECOVERY_MS) {
-                m_netStatus = NetStatus::NET_OK;
-            }
-            break;
         }
     }
 

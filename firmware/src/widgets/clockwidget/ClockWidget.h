@@ -4,6 +4,9 @@
 #include "Button.h"
 #include "GlobalTime.h"
 #include "ScreenManager.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #define CLOCK_FONT DSEG7
 #define CLOCK_FONT_SIZE 200
@@ -55,6 +58,7 @@ enum class NetStatus {
 class ClockWidget {
 public:
     ClockWidget(ScreenManager &manager);
+    ~ClockWidget();
     void setup();
     void update(bool force = false);
     void draw(bool force = false);
@@ -71,6 +75,7 @@ private:
     void displayStatusScreen(uint32_t color, bool force);
     DigitOffset getOffsetForDigit(const String &digit);
     bool checkInternet();
+    static void netCheckTask(void *param);
     NetStatus getEffectiveNetStatus();
     void toggleStatusPreview();
     void toggleIPDisplay();
@@ -81,9 +86,14 @@ private:
     void clearScreen2State();
     uint32_t getClockColor();
 
+    // FreeRTOS background internet check task
+    SemaphoreHandle_t m_netMutex = nullptr;
+    TaskHandle_t m_netTaskHandle = nullptr;
+    volatile bool m_netCheckResult = true;
+    volatile bool m_netCheckReady = false;
+
     NetStatus m_netStatus = NetStatus::NET_OK;
     NetStatus m_lastDrawnNetStatus = NetStatus::NET_OK;
-    unsigned long m_netCheckPrev = 0;
     unsigned long m_downtimeStart = 0;
     unsigned long m_lastDowntimeMs = 0;
     unsigned long m_recoveryStart = 0;
