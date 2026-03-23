@@ -14,10 +14,10 @@ A network-monitoring clock built on the [Info-Orbs](https://brett.tech/collectio
 ## Features
 
 - **Clock display** — Hours and minutes shown as large DSEG7 segment-style digits across four screens, with a flashing colon on the center screen. Supports 12h/24h mode with AM/PM indicator.
-- **Network monitoring** — Periodically checks internet connectivity by reaching Google DNS (8.8.8.8:53). Distinguishes between internet-down and WiFi-down by also probing the local router.
+- **Network monitoring** — Periodically checks internet connectivity by attempting a TCP connection to Google DNS (8.8.8.8:53). The check runs in a FreeRTOS background task on core 0 so the display loop and OTA handler on core 1 are never stalled by a connection timeout.
 - **Outage indication** — Clock turns red when internet is down. The center screen shows downtime (hours and minutes stacked).
 - **Recovery indication** — Clock turns green when connectivity is restored, showing total downtime duration for a configurable period before returning to normal.
-- **Flap detection** — Requires multiple consecutive failures before declaring an outage (and multiple consecutive successes before declaring recovery) to avoid false alarms from transient drops.
+- **Flap detection** — Internet must be continuously failing for `CLOCK_NET_FAIL_INTERVAL` ms before an outage is declared, and continuously succeeding for `CLOCK_NET_RECOVER_INTERVAL` ms before recovery is declared, avoiding false alarms from transient drops.
 - **OTA updates** — Supports over-the-air firmware updates after initial USB flash.
 - **Nighttime dimming** — Optional automatic brightness reduction on a schedule.
 
@@ -57,7 +57,7 @@ Edit `firmware/config/config.h` to configure:
 Connect the ESP32 via USB and run:
 
 ```bash
-pio run -e esp32doit -t upload
+pio run -e esp32doit-devkit-v1 -t upload
 ```
 
 ### 4. Subsequent updates via OTA
@@ -91,8 +91,8 @@ Key settings in `config.h`:
 | `CLOCK_COLOR_NET_UP` | `0x07e0` (green) | Clock color after recovery |
 | `CLOCK_NET_CHECK_INTERVAL_MS` | `30000` | Connectivity check interval (ms) |
 | `CLOCK_NET_RECOVERY_MS` | `900000` | How long to show green after recovery (ms) |
-| `CLOCK_NET_FAIL_THRESHOLD` | `3` | Consecutive failures to declare outage |
-| `CLOCK_NET_RECOVER_THRESHOLD` | `3` | Consecutive successes to declare recovery |
+| `CLOCK_NET_FAIL_INTERVAL` | `10000` | Ms of continuous failure before declaring outage |
+| `CLOCK_NET_RECOVER_INTERVAL` | `10000` | Ms of continuous success before declaring recovery |
 
 ## License
 
